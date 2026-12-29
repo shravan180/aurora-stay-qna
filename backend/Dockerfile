@@ -1,20 +1,20 @@
-
-FROM python:3.13.15-slim
+FROM python:3.11-slim
 
 WORKDIR /app
-COPY . .
 
-RUN pip install --no-cache-dir --upgrade pip
+# Install standard build packages to support compiling PyPI code if necessary
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir \
-    torch \
-    --index-url https://download.pytorch.org/whl/cpu
+COPY requirements.txt .
 
+# Install CPU-only PyTorch first to keep the final container size small
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir -r requirements.txt
 
-ENV HF_HOME=/app/huggingface
-
-# Download the model at build time
+# Pre-download the customized embedding model at image build time
+ENV HF_HOME=/app/huggingface_cache
 RUN python -c "\
 from langchain_huggingface import HuggingFaceEmbeddings; \
 HuggingFaceEmbeddings( \
@@ -23,8 +23,11 @@ HuggingFaceEmbeddings( \
     encode_kwargs={'normalize_embeddings': True} \
 )"
 
-# Force offline mode at runtime so it uses the cached model
+COPY . .
+
 ENV TRANSFORMERS_OFFLINE=1
 ENV HF_HUB_OFFLINE=1
 
-CMD ["gunicorn", "-w", "1", "--timeout", "120", "-b", "0.0.0.0:7860", "app:rag_api"]
+EXPOSE 7860
+
+CMD ["gunicorn", "-w", "1", "--bind", "0.0.0.0:7860", "--timeout", "120", "app:rag_api"]
