@@ -1,216 +1,107 @@
-
-# Import necessary libraries
+import os
+import logging
 from flask import Flask, request, jsonify
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_community.vectorstores import FAISS
+from rag_utils import load_faiss_index, retrieve, rag
 
-# Import RAG utility functions
-from rag_utils import retrieve, rag
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
+rag_api = Flask("AuroraStayAPI")
 
-# ---------------------------------------------------------
-# Configuration
-# ---------------------------------------------------------
-
-EMBED_MODEL = "HarishMaths/Hotel-Policy-Embedding"
-VECTORSTORE_PATH = "faiss_index"
-
-
-# ---------------------------------------------------------
-# Initialize the Flask application
-# ---------------------------------------------------------
-
-rag_api = Flask("Aurora Stay API")
-
-
-# ---------------------------------------------------------
-# Load the embedding model
-# ---------------------------------------------------------
-
-embeddings = HuggingFaceEmbeddings(
-    model_name=EMBED_MODEL,
-    model_kwargs={"device": "cpu"},
-    encode_kwargs={"normalize_embeddings": True},
-)
-
-
-# ---------------------------------------------------------
-# Load the saved FAISS vector store
-# ---------------------------------------------------------
-
-vectorstore = FAISS.load_local(
-    VECTORSTORE_PATH,
-    embeddings,
-    allow_dangerous_deserialization=True
-)
-
-print(f"Vectors stored: {vectorstore.index.ntotal}")
-
-
-# ---------------------------------------------------------
-# Default route
-# ---------------------------------------------------------
+# Instantiate Vector Store once at Startup
+try:
+    VECTORSTORE_PATH = os.path.join(os.path.dirname(__file__), "faiss_index") if "faiss_index" not in os.listdir('.') else "faiss_index"
+    if not os.path.exists(VECTORSTORE_PATH) and os.path.exists("backend_files/faiss_index"):
+        VECTORSTORE_PATH = "backend_files/faiss_index"
+    vectorstore = load_faiss_index(VECTORSTORE_PATH)
+except Exception as e:
+    logger.error(f"Application failed to start due to loading vector store: {str(e)}")
+    raise e
 
 @rag_api.get("/")
 def home():
-    """
-    Handles GET requests to the root URL.
-    """
     return "Welcome to the Aurora Stay RAG API!"
-
-
-# ---------------------------------------------------------
-# Relevant chunks endpoint
-# ---------------------------------------------------------
 
 @rag_api.post("/v1/relevant_chunks")
 def relevant_chunks():
-    """
-    Handles POST requests to /v1/relevant_chunks.
-
-    Example request:
-    {
-        "query": "What is the cancellation policy?",
-        "k": 3
-    }
-
-    Returns the top-k relevant chunks retrieved from
-    the vector store.
-    """
-
-    # Get JSON data from request body
-    data = request.get_json()
-
-    # Extract parameters
+    data = request.get_json(silent=True)
+    if not data or "query" not in data:
+        return jsonify({"error": "Missing required field 'query' in request payload"}), 400
+        
     query = data["query"]
     k = data.get("k", 2)
-
-    # Retrieve relevant chunks
-    chunks = retrieve(
-        query=query,
-        k=k,
-        vectorstore=vectorstore
-    )
-
-    # Return the retrieved chunks
-    return jsonify({
-        "query": query,
-        "k": k,
-        "relevant_chunks": chunks
-    })
-
-
-# ---------------------------------------------------------
-# Answer with relevant chunks endpoint
-# ---------------------------------------------------------
+    
+    try:
+        chunks = retrieve(query=query, k=k, vectorstore=vectorstore)
+        return jsonify({"query": query, "k": k, "relevant_chunks": chunks})
+    except Exception as e:
+        logger.error(f"Error retrieving relevant chunks: {str(e)}")
+        return jsonify({"error": "An internal error occurred during retrieval"}), 500
 
 @rag_api.post("/v1/answer_with_relevant_chunks")
 def answer_with_relevant_chunks():
-    """
-    Handles POST requests to /v1/answer_with_relevant_chunks.
-
-    Example request:
-    {
-        "query": "What is the cancellation policy?",
-        "k": 3,
-        "model_name": "gpt-4o-mini",
-        "temperature": 0.0,
-        "top_p": 1.0,
-        "max_tokens": 512
-    }
-
-    Returns both the generated answer and the relevant
-    chunks used to generate the answer.
-    """
-
-    # Get JSON data from request body
-    data = request.get_json()
-
-    # Extract parameters
+    data = request.get_json(silent=True)
+    if not data or "query" not in data:
+        return jsonify({"error": "Missing required field 'query' in request payload"}), 400
+        
     query = data["query"]
     k = data.get("k", 2)
     model_name = data.get("model_name", "gpt-4o-mini")
     temperature = data.get("temperature", 0.0)
     top_p = data.get("top_p", 1.0)
     max_tokens = data.get("max_tokens", 512)
-
-    # Run the complete RAG pipeline
-    answer, chunks = rag(
-        query=query,
-        k=k,
-        model_name=model_name,
-        temperature=temperature,
-        top_p=top_p,
-        max_tokens=max_tokens,
-        vectorstore=vectorstore
-    )
-
-    # Return answer, chunks, and parameters used
-    return jsonify({
-        "query": query,
-        "k": k,
-        "model_name": model_name,
-        "temperature": temperature,
-        "top_p": top_p,
-        "max_tokens": max_tokens,
-        "relevant_chunks": chunks,
-        "answer": answer
-    })
-
-
-# ---------------------------------------------------------
-# Answer endpoint
-# ---------------------------------------------------------
+    
+    try:
+        answer, chunks = rag(
+            query=query,
+            k=k,
+            model_name=model_name,
+            temperature=temperature,
+            top_p=top_p,
+            max_tokens=max_tokens,
+            vectorstore=vectorstore
+        )
+        return jsonify({
+            "query": query,
+            "k": k,
+            "model_name": model_name,
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_tokens": max_tokens,
+            "relevant_chunks": chunks,
+            "answer": answer
+        })
+    except Exception as e:
+        logger.error(f"Error executing full RAG: {str(e)}")
+        return jsonify({"error": f"An internal error occurred during execution: {str(e)}"}), 500
 
 @rag_api.post("/v1/answer")
 def answer():
-    """
-    Handles POST requests to /v1/answer.
-
-    Example request:
-    {
-        "query": "What is the cancellation policy?",
-        "k": 3,
-        "model_name": "gpt-4o-mini",
-        "temperature": 0.0,
-        "top_p": 1.0,
-        "max_tokens": 512
-    }
-
-    Returns only the generated answer.
-    """
-
-    # Get JSON data from request body
-    data = request.get_json()
-
-    # Extract parameters
+    data = request.get_json(silent=True)
+    if not data or "query" not in data:
+        return jsonify({"error": "Missing required field 'query' in request payload"}), 400
+        
     query = data["query"]
     k = data.get("k", 2)
     model_name = data.get("model_name", "gpt-4o-mini")
     temperature = data.get("temperature", 0.0)
     top_p = data.get("top_p", 1.0)
     max_tokens = data.get("max_tokens", 512)
-
-    # Run the complete RAG pipeline
-    generated_answer, _ = rag(
-        query=query,
-        k=k,
-        model_name=model_name,
-        temperature=temperature,
-        top_p=top_p,
-        max_tokens=max_tokens,
-        vectorstore=vectorstore
-    )
-
-    # Return only the answer
-    return jsonify({
-        "answer": generated_answer
-    })
-
-
-# ---------------------------------------------------------
-# Run the Flask application
-# ---------------------------------------------------------
+    
+    try:
+        answer, _ = rag(
+            query=query,
+            k=k,
+            model_name=model_name,
+            temperature=temperature,
+            top_p=top_p,
+            max_tokens=max_tokens,
+            vectorstore=vectorstore
+        )
+        return jsonify({"answer": answer})
+    except Exception as e:
+        logger.error(f"Error executing answer extraction: {str(e)}")
+        return jsonify({"error": "An internal error occurred during generation"}), 500
 
 if __name__ == "__main__":
-    rag_api.run(debug=True)
+    rag_api.run(host="0.0.0.0", port=7860, debug=True)
